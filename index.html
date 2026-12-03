@@ -131,20 +131,32 @@
         autocomplete="off"
         spellcheck="false"
       />
+      <span id="proxy-status-pill" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-chrome-900 border border-chrome-700 text-[10px] font-mono text-indigo-300 ml-2 shrink-0" title="Active proxy used to render current page">
+        Ready
+      </span>
       <button type="button" onclick="bookmarkCurrentPage()" title="Bookmark this page" class="text-slate-400 hover:text-amber-400 ml-2 transition shrink-0">
         <i data-lucide="star" class="w-4 h-4"></i>
       </button>
     </form>
 
-    <!-- Render Mode Switcher (Proxy Injection vs Direct Iframe) -->
-    <div class="flex items-center gap-1.5 bg-chrome-950 border border-chrome-800 rounded-xl p-1 shrink-0" title="Proxy Mode fetches HTML via CORS proxy so userscripts can execute inside external websites!">
-      <button id="mode-proxy-btn" onclick="setRenderMode('proxy')" class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white">
-        <i data-lucide="cpu" class="w-3.5 h-3.5"></i>
-        <span>Script Proxy</span>
-      </button>
-      <button id="mode-iframe-btn" onclick="setRenderMode('iframe')" class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white">
-        <i data-lucide="globe" class="w-3.5 h-3.5"></i>
-        <span>Direct Frame</span>
+    <!-- Toolbar Proxy Selector Dropdown -->
+    <div class="flex items-center gap-1.5 bg-chrome-950 border border-chrome-800 rounded-xl px-2 py-1 shrink-0" title="Choose CORS proxy engine or Direct Iframe mode">
+      <i data-lucide="server" class="w-3.5 h-3.5 text-indigo-400 shrink-0"></i>
+      <select
+        id="proxy-selector"
+        onchange="handleProxySelectChange(this.value)"
+        class="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer pr-1"
+      >
+        <option value="auto" class="bg-chrome-900 text-white">Auto (Fallback Chain)</option>
+        <option value="allorigins" class="bg-chrome-900 text-white">AllOrigins</option>
+        <option value="codetabs" class="bg-chrome-900 text-white">CodeTabs</option>
+        <option value="corsproxy" class="bg-chrome-900 text-white">CorsProxy.io</option>
+        <option value="thingproxy" class="bg-chrome-900 text-white">ThingProxy</option>
+        <option value="custom" class="bg-chrome-900 text-amber-300">Custom Proxy URL...</option>
+        <option value="iframe" class="bg-chrome-900 text-slate-300">Direct Iframe (No Proxy)</option>
+      </select>
+      <button id="edit-custom-proxy-btn" onclick="openCustomProxyBar()" title="Configure Custom Proxy URL" class="hidden p-1 rounded hover:bg-chrome-800 text-amber-400 transition">
+        <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
       </button>
     </div>
 
@@ -153,6 +165,25 @@
       <i data-lucide="code-2" class="w-4 h-4 text-indigo-400"></i>
       <span>Scripts</span>
       <span id="active-script-badge" class="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-indigo-600 text-white">0</span>
+    </button>
+  </div>
+
+  <!-- ==================== INLINE CUSTOM PROXY CONFIGURATION BAR ==================== -->
+  <div id="custom-proxy-bar" class="hidden bg-chrome-950 border-b border-amber-500/30 px-3 py-2 flex flex-wrap items-center gap-2 text-xs shrink-0">
+    <span class="text-amber-300 font-semibold flex items-center gap-1.5 shrink-0">
+      <i data-lucide="link" class="w-3.5 h-3.5"></i> Custom Proxy Prefix:
+    </span>
+    <input
+      id="custom-proxy-input"
+      type="text"
+      placeholder="https://my-worker.workers.dev/?url="
+      class="flex-1 min-w-[220px] bg-chrome-900 border border-chrome-700 focus:border-amber-400 rounded-lg px-2.5 py-1 text-white font-mono text-xs focus:outline-none"
+    />
+    <button onclick="saveCustomProxyUrl()" class="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-chrome-950 font-bold transition">
+      Save & Apply
+    </button>
+    <button onclick="closeCustomProxyBar()" class="px-2.5 py-1 rounded-lg bg-chrome-800 hover:bg-chrome-700 text-slate-300 transition">
+      Close
     </button>
   </div>
 
@@ -202,6 +233,12 @@
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
         title="Web Content Viewport"
       ></iframe>
+
+      <!-- Live Proxy Cycling Status Toast Overlay -->
+      <div id="proxy-live-banner" class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-chrome-950/95 border border-indigo-500/40 text-xs text-indigo-200 shadow-xl flex items-center gap-2 backdrop-blur-md">
+        <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-indigo-400"></i>
+        <span id="proxy-live-text">Connecting via proxy...</span>
+      </div>
 
       <!-- Toast Notification Overlay -->
       <div id="toast-container" class="fixed bottom-4 left-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
@@ -522,12 +559,37 @@
     let state = {
       tabs: [],
       activeTabId: null,
-      renderMode: 'proxy', // 'proxy' (fetches HTML & injects scripts) or 'iframe' (direct src)
+      proxyMode: 'auto', // 'auto' | 'allorigins' | 'codetabs' | 'corsproxy' | 'thingproxy' | 'custom' | 'iframe'
+      customProxyUrl: '',
+      lastFailedIndex: 0,
       scripts: [],
       bookmarks: [],
       editingScriptId: null,
       drawerOpen: true
     };
+
+    const PROXY_PROVIDERS = [
+      {
+        id: 'allorigins',
+        name: 'AllOrigins',
+        buildUrl: (target) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`
+      },
+      {
+        id: 'codetabs',
+        name: 'CodeTabs',
+        buildUrl: (target) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}`
+      },
+      {
+        id: 'corsproxy',
+        name: 'CorsProxy.io',
+        buildUrl: (target) => `https://corsproxy.io/?${encodeURIComponent(target)}`
+      },
+      {
+        id: 'thingproxy',
+        name: 'ThingProxy',
+        buildUrl: (target) => `https://thingproxy.freeboard.io/fetch/${target}`
+      }
+    ];
 
     // =========================================================================
     // 2. INITIALIZATION & PERSISTENCE
@@ -543,7 +605,8 @@
         const savedSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
         if (savedSettings) {
           const parsed = JSON.parse(savedSettings);
-          state.renderMode = parsed.renderMode || 'proxy';
+          state.proxyMode = parsed.proxyMode || parsed.renderMode || 'auto';
+          state.customProxyUrl = parsed.customProxyUrl || '';
         }
       } catch (err) {
         console.error('Failed to load saved state:', err);
@@ -557,7 +620,7 @@
         document.getElementById('script-drawer').classList.add('hidden');
       }
 
-      updateRenderModeUI();
+      updateProxySelectorUI();
       renderBookmarks();
       renderScriptsList();
 
@@ -577,6 +640,17 @@
     function saveBookmarksToStorage() {
       try {
         localStorage.setItem(STORAGE_KEYS.BOOKMARKS, JSON.stringify(state.bookmarks));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function saveSettingsToStorage() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify({
+          proxyMode: state.proxyMode,
+          customProxyUrl: state.customProxyUrl
+        }));
       } catch (e) {
         console.error(e);
       }
@@ -745,30 +819,134 @@
       document.getElementById('btn-forward').disabled = !tab || tab.historyIndex >= tab.history.length - 1;
     }
 
-    function setRenderMode(mode) {
-      state.renderMode = mode;
+    function handleProxySelectChange(mode) {
+      state.proxyMode = mode;
       saveSettingsToStorage();
-      updateRenderModeUI();
+      updateProxySelectorUI();
+
+      if (mode === 'custom') {
+        openCustomProxyBar();
+        if (!state.customProxyUrl) return;
+      } else {
+        closeCustomProxyBar();
+      }
+
       const tab = getActiveTab();
       if (tab && !tab.url.startsWith('sandbox://')) {
-        loadUrlIntoViewport(tab.url, true);
+        loadUrlIntoViewport(tab.url);
       }
     }
 
-    function updateRenderModeUI() {
-      const proxyBtn = document.getElementById('mode-proxy-btn');
-      const iframeBtn = document.getElementById('mode-iframe-btn');
-      if (state.renderMode === 'proxy') {
-        proxyBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white shadow';
-        iframeBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white';
+    function updateProxySelectorUI() {
+      const selector = document.getElementById('proxy-selector');
+      const editBtn = document.getElementById('edit-custom-proxy-btn');
+      if (selector) selector.value = state.proxyMode;
+      if (editBtn) {
+        if (state.proxyMode === 'custom') {
+          editBtn.classList.remove('hidden');
+        } else {
+          editBtn.classList.add('hidden');
+        }
+      }
+    }
+
+    function openCustomProxyBar() {
+      const bar = document.getElementById('custom-proxy-bar');
+      const input = document.getElementById('custom-proxy-input');
+      input.value = state.customProxyUrl || '';
+      bar.classList.remove('hidden');
+      input.focus();
+    }
+
+    function closeCustomProxyBar() {
+      document.getElementById('custom-proxy-bar').classList.add('hidden');
+    }
+
+    function saveCustomProxyUrl() {
+      const val = document.getElementById('custom-proxy-input').value.trim();
+      if (!val) {
+        showToast('Enter a valid proxy URL prefix first', 'error');
+        return;
+      }
+      state.customProxyUrl = val;
+      state.proxyMode = 'custom';
+      saveSettingsToStorage();
+      updateProxySelectorUI();
+      closeCustomProxyBar();
+      showToast('Custom proxy URL saved');
+
+      const tab = getActiveTab();
+      if (tab && !tab.url.startsWith('sandbox://')) {
+        loadUrlIntoViewport(tab.url);
+      }
+    }
+
+    function setProxyStatusPill(label, variant = 'default') {
+      const pill = document.getElementById('proxy-status-pill');
+      if (!pill) return;
+      pill.textContent = label;
+      pill.className = 'hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono ml-2 shrink-0 ' + (
+        variant === 'success'
+          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+          : variant === 'error'
+          ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+          : 'bg-chrome-900 border-chrome-700 text-indigo-300'
+      );
+    }
+
+    function setLiveProxyBanner(visible, text = '') {
+      const banner = document.getElementById('proxy-live-banner');
+      const textEl = document.getElementById('proxy-live-text');
+      if (!banner || !textEl) return;
+      if (visible) {
+        textEl.textContent = text;
+        banner.classList.remove('hidden');
       } else {
-        iframeBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white shadow';
-        proxyBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white';
+        banner.classList.add('hidden');
       }
     }
 
-    // Core Viewport Loader + Userscript Injector
-    async function loadUrlIntoViewport(url) {
+    // Fetch with 8-second AbortController timeout
+    async function fetchWithTimeout(resourceUrl, timeoutMs = 8000) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(resourceUrl, { signal: controller.signal });
+        clearTimeout(timerId);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim());
+        }
+        const text = await response.text();
+        if (!text || text.trim().length < 20) {
+          throw new Error('Empty or invalid HTML body');
+        }
+        return text;
+      } catch (err) {
+        clearTimeout(timerId);
+        if (err.name === 'AbortError') {
+          throw new Error('Timed out after 8s');
+        }
+        throw err;
+      }
+    }
+
+    function renderDirectIframeMode(iframe, url, tab, loadingBar, badgeLabel = 'Direct Iframe') {
+      setLiveProxyBanner(false);
+      loadingBar.style.width = '80%';
+      iframe.removeAttribute('srcdoc');
+      iframe.src = url;
+      setProxyStatusPill(badgeLabel, 'success');
+      iframe.onload = () => {
+        tab.loading = false;
+        loadingBar.style.width = '100%';
+        setTimeout(() => { loadingBar.style.width = '0%'; }, 300);
+        renderTabs();
+        tryInjectIntoDirectIframe(iframe, url);
+      };
+    }
+
+    // Core Viewport Loader + Multi-Proxy Fallback Engine + Userscript Injector
+    async function loadUrlIntoViewport(url, startIndexOffset = 0) {
       const tab = getActiveTab();
       const internalView = document.getElementById('internal-view');
       const iframe = document.getElementById('browser-frame');
@@ -778,6 +956,8 @@
 
       // 1. Handle Built-in Sandbox Pages
       if (url.startsWith('sandbox://')) {
+        setLiveProxyBanner(false);
+        setProxyStatusPill('Local Sandbox', 'success');
         internalView.classList.remove('hidden');
         iframe.classList.add('hidden');
         tab.loading = false;
@@ -785,7 +965,6 @@
         if (url === 'sandbox://article') {
           tab.title = 'Sandbox Test Page';
           renderSandboxArticle(internalView);
-          // Execute matching userscripts directly inside the sandbox container!
           setTimeout(() => runScriptsOnSandbox(url), 50);
         } else {
           tab.title = 'Start & Sandbox';
@@ -801,87 +980,144 @@
       tab.loading = true;
       tab.title = extractHostname(url);
       renderTabs();
+      loadingBar.style.width = '25%';
 
-      loadingBar.style.width = '35%';
+      // Direct Iframe mode selected explicitly
+      if (state.proxyMode === 'iframe') {
+        renderDirectIframeMode(iframe, url, tab, loadingBar, 'Direct Iframe');
+        return;
+      }
 
-      if (state.renderMode === 'iframe') {
-        // Direct Iframe Mode (No CORS proxy; subject to X-Frame-Options)
-        loadingBar.style.width = '80%';
-        iframe.removeAttribute('srcdoc');
-        iframe.src = url;
-        iframe.onload = () => {
+      // Build ordered list of proxy candidates to attempt
+      let candidates = [];
+      if (state.proxyMode === 'auto') {
+        candidates = [...PROXY_PROVIDERS];
+        if (startIndexOffset > 0 && startIndexOffset < candidates.length) {
+          candidates = [
+            ...candidates.slice(startIndexOffset),
+            ...candidates.slice(0, startIndexOffset)
+          ];
+        }
+      } else if (state.proxyMode === 'custom') {
+        if (!state.customProxyUrl) {
           tab.loading = false;
-          loadingBar.style.width = '100%';
-          setTimeout(() => { loadingBar.style.width = '0%'; }, 300);
+          loadingBar.style.width = '0%';
           renderTabs();
-          // Attempt direct injection if same-origin
-          tryInjectIntoDirectIframe(iframe, url);
-        };
+          openCustomProxyBar();
+          showToast('Please enter your Custom Proxy URL prefix', 'error');
+          return;
+        }
+        candidates = [{
+          id: 'custom',
+          name: 'Custom Proxy',
+          buildUrl: (target) => {
+            const prefix = state.customProxyUrl;
+            return prefix.includes('{url}')
+              ? prefix.replace('{url}', encodeURIComponent(target))
+              : `${prefix}${encodeURIComponent(target)}`;
+          }
+        }];
       } else {
-        // Script Proxy Mode: Fetch HTML via AllOrigins CORS Proxy and inject userscripts into srcdoc!
+        const chosen = PROXY_PROVIDERS.find(p => p.id === state.proxyMode);
+        candidates = chosen ? [chosen] : [...PROXY_PROVIDERS];
+      }
+
+      const attemptLogs = [];
+
+      for (let i = 0; i < candidates.length; i++) {
+        const provider = candidates[i];
+        const statusMsg = i === 0
+          ? `Trying ${provider.name}...`
+          : `Falling back to ${provider.name}...`;
+        setLiveProxyBanner(true, statusMsg);
+        setProxyStatusPill(`Trying ${provider.name}...`);
+        loadingBar.style.width = `${Math.min(85, 30 + (i + 1) * 15)}%`;
+
         try {
-          loadingBar.style.width = '60%';
-          const proxyEndpoint = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-          const response = await fetch(proxyEndpoint);
-          if (!response.ok) throw new Error('Proxy network response failed');
-
-          const data = await response.json();
-          if (!data || !data.contents) throw new Error('Empty page content returned');
-
-          loadingBar.style.width = '85%';
+          const proxiedRequestUrl = provider.buildUrl(url);
+          const htmlContent = await fetchWithTimeout(proxiedRequestUrl, 8000);
 
           // Extract page title if present
-          const titleMatch = data.contents.match(/<title[^>]*>([^<]+)<\/title>/i);
+          const titleMatch = htmlContent.match(/<title[^>]*>([^<]+)<\/title>/i);
           if (titleMatch && titleMatch[1]) {
             tab.title = titleMatch[1].trim();
           }
 
-          // Build rewritten HTML with <base href="..."> and injected userscripts
-          const injectedHtml = buildInjectedHtmlDocument(data.contents, url);
+          const injectedHtml = buildInjectedHtmlDocument(htmlContent, url);
           iframe.removeAttribute('src');
           iframe.srcdoc = injectedHtml;
 
           tab.loading = false;
+          state.lastFailedIndex = (i + 1) % PROXY_PROVIDERS.length;
+          setLiveProxyBanner(false);
+          setProxyStatusPill(`Via ${provider.name}`, 'success');
           loadingBar.style.width = '100%';
           setTimeout(() => { loadingBar.style.width = '0%'; }, 300);
           renderTabs();
-        } catch (error) {
-          console.warn('Script Proxy fallback triggered:', error);
-          tab.loading = false;
-          loadingBar.style.width = '0%';
-          renderTabs();
-
-          // Render helpful fallback page inside srcdoc explaining what happened
-          iframe.removeAttribute('src');
-          iframe.srcdoc = buildProxyErrorHtml(url, error.message);
+          return;
+        } catch (err) {
+          attemptLogs.push({
+            name: provider.name,
+            reason: err.message || 'Request failed'
+          });
         }
       }
+
+      // All proxy attempts failed
+      tab.loading = false;
+      setLiveProxyBanner(false);
+      setProxyStatusPill('Proxy Failed', 'error');
+      loadingBar.style.width = '0%';
+      renderTabs();
+
+      iframe.removeAttribute('src');
+      iframe.srcdoc = buildProxyErrorHtml(url, attemptLogs);
     }
 
     function buildInjectedHtmlDocument(rawHtml, targetUrl) {
       const matchedScripts = getMatchingScripts(targetUrl);
       const baseTag = `<base href="${escapeAttr(targetUrl)}" target="_self">`;
 
-      // Intercept link clicks inside srcdoc so clicking links navigates inside ScriptBrowser!
+      // Intercept link clicks & form submissions inside srcdoc so navigation routes through ScriptBrowser
       const navigationBridgeScript = `
         <script>
-          document.addEventListener('click', function(e) {
-            const anchor = e.target.closest('a[href]');
-            if (anchor && anchor.href && !anchor.href.startsWith('javascript:')) {
-              e.preventDefault();
-              window.parent.postMessage({ type: 'SB_NAVIGATE', url: anchor.href }, '*');
+          (function() {
+            function resolveAgainstTarget(rawHref) {
+              try {
+                return new URL(rawHref, ${JSON.stringify(targetUrl)}).href;
+              } catch (e) {
+                return rawHref;
+              }
             }
-          }, true);
-          document.addEventListener('submit', function(e) {
-            const form = e.target;
-            if (form && form.action && (!form.method || form.method.toLowerCase() === 'get')) {
+
+            document.addEventListener('click', function(e) {
+              const anchor = e.target.closest('a[href]');
+              if (!anchor) return;
+              const rawHref = anchor.getAttribute('href');
+              if (!rawHref || rawHref.startsWith('#') || rawHref.toLowerCase().startsWith('javascript:')) return;
               e.preventDefault();
-              const formData = new FormData(form);
-              const params = new URLSearchParams(formData).toString();
-              const sep = form.action.includes('?') ? '&' : '?';
-              window.parent.postMessage({ type: 'SB_NAVIGATE', url: form.action + (params ? sep + params : '') }, '*');
-            }
-          }, true);
+              const resolvedUrl = resolveAgainstTarget(rawHref);
+              window.parent.postMessage({ type: 'SB_NAVIGATE', url: resolvedUrl }, '*');
+            }, true);
+
+            document.addEventListener('submit', function(e) {
+              const form = e.target;
+              if (!form) return;
+              const method = (form.method || 'get').toLowerCase();
+              if (method === 'get') {
+                e.preventDefault();
+                const rawAction = form.getAttribute('action') || ${JSON.stringify(targetUrl)};
+                const resolvedAction = resolveAgainstTarget(rawAction);
+                const formData = new FormData(form);
+                const params = new URLSearchParams(formData).toString();
+                const urlObj = new URL(resolvedAction);
+                if (params) {
+                  urlObj.search = urlObj.search ? urlObj.search + '&' + params : '?' + params;
+                }
+                window.parent.postMessage({ type: 'SB_NAVIGATE', url: urlObj.href }, '*');
+              }
+            }, true);
+          })();
         <\/script>
       `;
 
@@ -912,7 +1148,14 @@
       return modified;
     }
 
-    function buildProxyErrorHtml(url, reason) {
+    function buildProxyErrorHtml(url, attemptLogs) {
+      const logItemsHtml = (attemptLogs || []).map(item => `
+        <li style="display:flex;justify-content:space-between;gap:12px;padding:8px 12px;background:#090a0f;border:1px solid #1e2230;border-radius:8px;font-size:12px;">
+          <strong style="color:#e2e8f0;">${escapeHtml(item.name)}</strong>
+          <span style="color:#fda4af;font-family:monospace;">${escapeHtml(item.reason)}</span>
+        </li>
+      `).join('');
+
       return `
         <!DOCTYPE html>
         <html>
@@ -928,33 +1171,41 @@
               min-height: 100vh;
               margin: 0;
               padding: 24px;
+              box-sizing: border-box;
             }
             .card {
-              max-width: 520px;
+              max-width: 560px;
+              width: 100%;
               background: #161923;
               border: 1px solid #2a2f42;
               border-radius: 16px;
               padding: 28px;
-              box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+              box-shadow: 0 20px 40px rgba(0,0,0,0.45);
             }
-            h2 { margin-top: 0; color: #f8fafc; font-size: 18px; }
-            p { color: #94a3b8; font-size: 13px; line-height: 1.6; }
-            code { background: #090a0f; padding: 2px 6px; border-radius: 4px; color: #fbbf24; }
-            .btn-row { display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+            h2 { margin: 0 0 8px 0; color: #f8fafc; font-size: 18px; }
+            p { color: #94a3b8; font-size: 13px; line-height: 1.6; margin: 0 0 14px 0; }
+            code { background: #090a0f; padding: 2px 6px; border-radius: 4px; color: #fbbf24; word-break: break-all; }
+            ul { list-style: none; padding: 0; margin: 0 0 18px 0; display: flex; flex-direction: column; gap: 6px; }
+            .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
             button {
-              background: #4f46e5; color: white; border: none; padding: 10px 16px;
+              background: #4f46e5; color: white; border: none; padding: 10px 14px;
               border-radius: 10px; font-size: 12px; font-weight: 600; cursor: pointer;
             }
-            button.secondary { background: #2a2f42; }
+            button:hover { background: #6366f1; }
+            button.secondary { background: #2a2f42; color: #e2e8f0; }
+            button.secondary:hover { background: #3b425c; }
+            button.amber { background: #d97706; color: #fff; }
           </style>
         </head>
         <body>
           <div class="card">
-            <h2>Unable to Proxy Page</h2>
-            <p>Could not fetch <code>${escapeHtml(url)}</code> via the public CORS proxy (${escapeHtml(reason)}). Some sites block automated proxy requests or require direct browser rendering.</p>
+            <h2>All Proxy Attempts Failed</h2>
+            <p>Unable to fetch <code>${escapeHtml(url)}</code>. Some sites block automated proxy traffic or rate-limit shared endpoints. Here is the diagnostic log:</p>
+            <ul>${logItemsHtml}</ul>
             <div class="btn-row">
-              <button onclick="window.parent.postMessage({type:'SB_SWITCH_DIRECT', url:'${escapeAttr(url)}'}, '*')">Try Direct Frame Mode</button>
-              <button class="secondary" onclick="window.parent.postMessage({type:'SB_NAVIGATE', url:'sandbox://article'}, '*')">Open Local Script Sandbox</button>
+              <button onclick="window.parent.postMessage({type:'SB_RETRY_NEXT', url:'${escapeAttr(url)}'}, '*')">Retry with Next Proxy</button>
+              <button class="amber" onclick="window.parent.postMessage({type:'SB_SWITCH_DIRECT', url:'${escapeAttr(url)}'}, '*')">Open in Direct Iframe</button>
+              <button class="secondary" onclick="window.parent.postMessage({type:'SB_NAVIGATE', url:'sandbox://article'}, '*')">Load sandbox://article</button>
             </div>
           </div>
         </body>
@@ -962,14 +1213,21 @@
       `;
     }
 
-    // Listen for navigation messages from inside the iframe
+    // Listen for navigation & diagnostic retry messages from inside the iframe
     window.addEventListener('message', (event) => {
       if (!event.data || typeof event.data !== 'object') return;
       if (event.data.type === 'SB_NAVIGATE' && event.data.url) {
         navigateTo(event.data.url);
       } else if (event.data.type === 'SB_SWITCH_DIRECT' && event.data.url) {
-        setRenderMode('iframe');
-        navigateTo(event.data.url);
+        state.proxyMode = 'iframe';
+        saveSettingsToStorage();
+        updateProxySelectorUI();
+        loadUrlIntoViewport(event.data.url);
+      } else if (event.data.type === 'SB_RETRY_NEXT' && event.data.url) {
+        state.proxyMode = 'auto';
+        saveSettingsToStorage();
+        updateProxySelectorUI();
+        loadUrlIntoViewport(event.data.url, state.lastFailedIndex || 1);
       }
     });
 
