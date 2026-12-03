@@ -1,0 +1,1524 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScriptBrowser — Custom Web Browser & Userscript Engine</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            chrome: {
+              950: '#090a0f',
+              900: '#10121a',
+              850: '#161923',
+              800: '#1e2230',
+              700: '#2a2f42',
+              600: '#3b425c',
+            },
+            accent: {
+              500: '#6366f1',
+              400: '#818cf8',
+              600: '#4f46e5',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* Custom scrollbar for dark browser UI */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #10121a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #2a2f42;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #3b425c;
+    }
+    /* Code editor line-number & textarea sync styling */
+    .editor-container {
+      position: relative;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    textarea.code-input {
+      tab-size: 2;
+      -moz-tab-size: 2;
+      caret-color: #818cf8;
+    }
+    /* Subtle glass effect */
+    .glass-panel {
+      background: rgba(22, 25, 35, 0.92);
+      backdrop-filter: blur(12px);
+    }
+  </style>
+</head>
+<body class="bg-chrome-950 text-slate-200 font-sans h-screen w-screen overflow-hidden flex flex-col select-none">
+
+  <!-- ==================== TOP TAB STRIP ==================== -->
+  <header class="bg-chrome-950 border-b border-chrome-800 px-2 pt-1.5 flex items-center gap-1.5 shrink-0">
+    <!-- Traffic Light / Brand Badge -->
+    <div class="flex items-center gap-2 px-2 py-1 mr-1 rounded-lg bg-chrome-900 border border-chrome-800">
+      <div class="w-2.5 h-2.5 rounded-full bg-indigo-500 animate-pulse"></div>
+      <span class="text-xs font-bold tracking-wide text-slate-200 hidden sm:inline">ScriptBrowser</span>
+    </div>
+
+    <!-- Scrollable Tabs Container -->
+    <div id="tabs-container" class="flex items-center gap-1 overflow-x-auto flex-1 no-scrollbar py-0.5">
+      <!-- Tabs dynamically injected here -->
+    </div>
+
+    <!-- New Tab Button -->
+    <button onclick="createNewTab()" title="New Tab (Ctrl+T)" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition shrink-0">
+      <i data-lucide="plus" class="w-4 h-4"></i>
+    </button>
+
+    <!-- Deploy to GitHub Pages Button -->
+    <button onclick="openGithubModal()" class="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-medium transition shrink-0">
+      <i data-lucide="github" class="w-3.5 h-3.5"></i>
+      <span class="hidden md:inline">Host on GitHub</span>
+    </button>
+  </header>
+
+  <!-- ==================== NAVIGATION & OMNIBOX BAR ==================== -->
+  <div class="bg-chrome-900 border-b border-chrome-800 px-2.5 py-2 flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+    <!-- Navigation Controls -->
+    <div class="flex items-center gap-1">
+      <button id="btn-back" onclick="goBack()" title="Back" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 disabled:opacity-30 disabled:pointer-events-none transition">
+        <i data-lucide="arrow-left" class="w-4 h-4"></i>
+      </button>
+      <button id="btn-forward" onclick="goForward()" title="Forward" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 disabled:opacity-30 disabled:pointer-events-none transition">
+        <i data-lucide="arrow-right" class="w-4 h-4"></i>
+      </button>
+      <button id="btn-reload" onclick="reloadTab()" title="Reload" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition">
+        <i data-lucide="rotate-cw" class="w-4 h-4"></i>
+      </button>
+      <button onclick="goHome()" title="Start Page / Sandbox" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition">
+        <i data-lucide="home" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- Address / Search Omnibox -->
+    <form onsubmit="handleOmniboxSubmit(event)" class="flex-1 flex items-center bg-chrome-950 border border-chrome-700 focus-within:border-indigo-500 rounded-xl px-3 py-1.5 transition min-w-[200px]">
+      <span id="security-icon" class="text-emerald-400 mr-2 shrink-0" title="Page Context Status">
+        <i data-lucide="shield-check" class="w-4 h-4"></i>
+      </span>
+      <input
+        id="omnibox-input"
+        type="text"
+        placeholder="Search DuckDuckGo or enter URL (e.g., https://example.com or sandbox://demo)..."
+        class="bg-transparent text-sm text-slate-100 placeholder-slate-500 w-full focus:outline-none font-normal"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button type="button" onclick="bookmarkCurrentPage()" title="Bookmark this page" class="text-slate-400 hover:text-amber-400 ml-2 transition shrink-0">
+        <i data-lucide="star" class="w-4 h-4"></i>
+      </button>
+    </form>
+
+    <!-- Render Mode Switcher (Proxy Injection vs Direct Iframe) -->
+    <div class="flex items-center gap-1.5 bg-chrome-950 border border-chrome-800 rounded-xl p-1 shrink-0" title="Proxy Mode fetches HTML via CORS proxy so userscripts can execute inside external websites!">
+      <button id="mode-proxy-btn" onclick="setRenderMode('proxy')" class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white">
+        <i data-lucide="cpu" class="w-3.5 h-3.5"></i>
+        <span>Script Proxy</span>
+      </button>
+      <button id="mode-iframe-btn" onclick="setRenderMode('iframe')" class="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white">
+        <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+        <span>Direct Frame</span>
+      </button>
+    </div>
+
+    <!-- Userscript Manager Drawer Toggle -->
+    <button id="toggle-scripts-btn" onclick="toggleScriptDrawer()" class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition shrink-0">
+      <i data-lucide="code-2" class="w-4 h-4 text-indigo-400"></i>
+      <span>Scripts</span>
+      <span id="active-script-badge" class="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-indigo-600 text-white">0</span>
+    </button>
+  </div>
+
+  <!-- ==================== BOOKMARKS & QUICK LAUNCH BAR ==================== -->
+  <div class="bg-chrome-900/70 border-b border-chrome-800 px-3 py-1.5 flex items-center gap-2 overflow-x-auto shrink-0 text-xs">
+    <span class="text-slate-500 font-medium flex items-center gap-1 shrink-0">
+      <i data-lucide="bookmark" class="w-3.5 h-3.5"></i> Quick Links:
+    </span>
+    <div id="bookmarks-list" class="flex items-center gap-1.5 flex-1 overflow-x-auto no-scrollbar">
+      <!-- Bookmarks injected dynamically -->
+    </div>
+    <button onclick="openAddBookmarkModal()" class="flex items-center gap-1 px-2 py-1 rounded-md bg-chrome-800 hover:bg-chrome-700 text-slate-300 transition shrink-0">
+      <i data-lucide="plus" class="w-3 h-3"></i> Add Link
+    </button>
+  </div>
+
+  <!-- ==================== SECURITY / ARCHITECTURE INFO BANNER ==================== -->
+  <div id="info-banner" class="bg-indigo-950/50 border-b border-indigo-500/20 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-indigo-200 shrink-0">
+    <div class="flex items-center gap-2 overflow-hidden">
+      <i data-lucide="info" class="w-4 h-4 text-indigo-400 shrink-0"></i>
+      <p class="truncate">
+        <strong class="text-white">How Script Injection Works:</strong> Sites like Google block standard iframes (<code class="bg-black/30 px-1 rounded">X-Frame-Options</code>). Keep <span class="text-indigo-300 font-semibold">Script Proxy</span> enabled to fetch pages & inject your custom JS, or test instantly in the <button onclick="navigateTo('sandbox://article')" class="underline text-amber-300 hover:text-amber-200 font-medium">Local Sandbox</button>.
+      </p>
+    </div>
+    <button onclick="document.getElementById('info-banner').classList.add('hidden')" class="text-indigo-400 hover:text-white p-0.5 shrink-0" title="Dismiss banner">
+      <i data-lucide="x" class="w-3.5 h-3.5"></i>
+    </button>
+  </div>
+
+  <!-- ==================== MAIN CONTENT AREA (VIEWPORT + SCRIPT DRAWER) ==================== -->
+  <main class="flex-1 flex overflow-hidden relative bg-chrome-950">
+
+    <!-- Browser Viewport Container -->
+    <div id="viewport-container" class="flex-1 relative flex flex-col bg-white overflow-hidden">
+      <!-- Loading Progress Bar -->
+      <div id="loading-bar" class="h-0.5 bg-indigo-500 w-0 transition-all duration-300 absolute top-0 left-0 z-30"></div>
+
+      <!-- Built-in Start Page / Local Sandbox View -->
+      <div id="internal-view" class="hidden absolute inset-0 bg-chrome-950 text-slate-200 overflow-y-auto z-20 p-4 sm:p-8">
+        <!-- Populated dynamically when on sandbox://home or sandbox://article -->
+      </div>
+
+      <!-- Web Page Iframe -->
+      <iframe
+        id="browser-frame"
+        class="w-full h-full border-0 bg-white"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+        title="Web Content Viewport"
+      ></iframe>
+
+      <!-- Toast Notification Overlay -->
+      <div id="toast-container" class="fixed bottom-4 left-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+    </div>
+
+    <!-- ==================== BUILT-IN USERSCRIPT MANAGER DRAWER ==================== -->
+    <aside id="script-drawer" class="w-full sm:w-[440px] lg:w-[500px] bg-chrome-900 border-l border-chrome-800 flex flex-col shrink-0 z-30 transition-all duration-200 shadow-2xl">
+      <!-- Drawer Header -->
+      <div class="p-3.5 border-b border-chrome-800 flex items-center justify-between bg-chrome-950/60">
+        <div class="flex items-center gap-2">
+          <div class="p-1.5 rounded-lg bg-indigo-500/20 text-indigo-400">
+            <i data-lucide="terminal" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <h2 class="text-sm font-bold text-white leading-tight">Userscript Engine</h2>
+            <p class="text-[11px] text-slate-400">Tampermonkey-compatible • Auto-injects on load</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1">
+          <button onclick="exportScripts()" title="Export Scripts (JSON)" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition">
+            <i data-lucide="download" class="w-4 h-4"></i>
+          </button>
+          <label title="Import Scripts (JSON)" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition cursor-pointer">
+            <i data-lucide="upload" class="w-4 h-4"></i>
+            <input type="file" accept=".json" onchange="importScripts(event)" class="hidden" />
+          </label>
+          <button onclick="toggleScriptDrawer()" title="Close Panel" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800 transition ml-1">
+            <i data-lucide="panel-right-close" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Drawer View Switcher: List vs Editor -->
+      <div id="script-list-view" class="flex-1 flex flex-col overflow-hidden">
+        <!-- Action Bar -->
+        <div class="p-3 border-b border-chrome-800 flex items-center justify-between gap-2">
+          <button onclick="createNewScript()" class="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-lg shadow-indigo-600/20 transition">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i> New Userscript
+          </button>
+          <button onclick="runAllMatchedScriptsNow()" class="flex items-center gap-1.5 py-2 px-3 rounded-xl bg-chrome-800 hover:bg-chrome-700 text-slate-200 text-xs font-medium transition" title="Re-execute all matching scripts on current page">
+            <i data-lucide="play" class="w-3.5 h-3.5 text-emerald-400"></i> Run Active
+          </button>
+        </div>
+
+        <!-- Installed Scripts List -->
+        <div id="scripts-list-container" class="flex-1 overflow-y-auto p-3 space-y-2.5">
+          <!-- Script cards rendered dynamically -->
+        </div>
+      </div>
+
+      <!-- Script Code Editor View (Hidden by default) -->
+      <div id="script-editor-view" class="hidden flex-1 flex flex-col overflow-hidden">
+        <div class="p-3 border-b border-chrome-800 bg-chrome-950/40 flex items-center justify-between gap-2">
+          <button onclick="closeScriptEditor()" class="flex items-center gap-1 text-xs text-slate-400 hover:text-white transition">
+            <i data-lucide="arrow-left" class="w-4 h-4"></i> Back to Scripts
+          </button>
+          <div class="flex items-center gap-1.5">
+            <button onclick="runEditorScriptNow()" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition">
+              <i data-lucide="zap" class="w-3.5 h-3.5"></i> Run Now
+            </button>
+            <button onclick="saveCurrentScript()" class="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">
+              <i data-lucide="save" class="w-3.5 h-3.5"></i> Save
+            </button>
+          </div>
+        </div>
+
+        <!-- Metadata Quick Inputs -->
+        <div class="p-3 border-b border-chrome-800 space-y-2 bg-chrome-900">
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Script Name</label>
+              <input id="editor-name" type="text" class="w-full bg-chrome-950 border border-chrome-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none" placeholder="My Custom Script" />
+            </div>
+            <div>
+              <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">URL Match Pattern</label>
+              <input id="editor-match" type="text" class="w-full bg-chrome-950 border border-chrome-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 focus:border-indigo-500 focus:outline-none" placeholder="* or wikipedia.org" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10px] uppercase tracking-wider text-slate-400 mb-1">Description</label>
+            <input id="editor-desc" type="text" class="w-full bg-chrome-950 border border-chrome-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 focus:border-indigo-500 focus:outline-none" placeholder="What does this userscript do?" />
+          </div>
+        </div>
+
+        <!-- Code Editor with Line Numbers -->
+        <div class="flex-1 flex overflow-hidden bg-chrome-950 relative editor-container">
+          <div id="editor-line-numbers" class="py-3 px-2.5 text-right text-xs font-mono text-slate-600 bg-chrome-950 border-r border-chrome-800/80 select-none overflow-hidden leading-5">
+            1
+          </div>
+          <textarea
+            id="editor-code"
+            oninput="syncEditorLineNumbers()"
+            onscroll="syncEditorScroll()"
+            spellcheck="false"
+            class="code-input flex-1 bg-chrome-950 text-slate-100 font-mono text-xs p-3 leading-5 focus:outline-none resize-none overflow-auto"
+            placeholder="// ==UserScript==&#10;// @name         My Script&#10;// @match        *&#10;// ==/UserScript==&#10;&#10;console.log('Injected into page!');"
+          ></textarea>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ==================== GITHUB PAGES HOSTING GUIDE MODAL ==================== -->
+  <div id="github-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-chrome-900 border border-chrome-700 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden animate-fade-in">
+      <div class="p-4 border-b border-chrome-800 flex items-center justify-between bg-chrome-950/60">
+        <div class="flex items-center gap-2.5">
+          <div class="p-2 rounded-xl bg-emerald-500/15 text-emerald-400">
+            <i data-lucide="github" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">Host ScriptBrowser on GitHub Pages</h3>
+            <p class="text-xs text-slate-400">100% Free • Single-File Static Deployment</p>
+          </div>
+        </div>
+        <button onclick="closeGithubModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-chrome-800">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-5 space-y-4 text-sm text-slate-300 max-h-[75vh] overflow-y-auto">
+        <p class="text-xs text-slate-400 leading-relaxed">
+          Because <strong class="text-white">ScriptBrowser</strong> is engineered as a self-contained single HTML file with built-in CORS proxy support and <code class="text-indigo-300">localStorage</code> persistence, you can host your own personal copy on GitHub Pages in under 2 minutes:
+        </p>
+
+        <ol class="space-y-3 text-xs">
+          <li class="flex gap-3 bg-chrome-950 p-3 rounded-xl border border-chrome-800">
+            <span class="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0">1</span>
+            <div>
+              <p class="font-semibold text-white mb-0.5">Download this exact browser file</p>
+              <p class="text-slate-400">Click the button below to save this complete application as <code class="text-amber-300">index.html</code> on your computer.</p>
+            </div>
+          </li>
+          <li class="flex gap-3 bg-chrome-950 p-3 rounded-xl border border-chrome-800">
+            <span class="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0">2</span>
+            <div>
+              <p class="font-semibold text-white mb-0.5">Create a new GitHub Repository</p>
+              <p class="text-slate-400">Go to <a href="https://github.com/new" target="_blank" rel="noopener" class="text-indigo-400 underline">github.com/new</a>, name it <code class="text-emerald-300">script-browser</code> (Public), and upload your <code class="text-amber-300">index.html</code> file.</p>
+            </div>
+          </li>
+          <li class="flex gap-3 bg-chrome-950 p-3 rounded-xl border border-chrome-800">
+            <span class="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center shrink-0">3</span>
+            <div>
+              <p class="font-semibold text-white mb-0.5">Enable GitHub Pages</p>
+              <p class="text-slate-400">Open your repo's <strong>Settings → Pages</strong>, set Source to <strong>Deploy from a branch</strong> (<code class="text-slate-200">main</code> / <code class="text-slate-200">/root</code>), and click Save. Your live browser URL will appear in ~30 seconds!</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-chrome-800">
+          <button onclick="downloadSingleHtmlFile()" class="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition">
+            <i data-lucide="download" class="w-4 h-4"></i> Download index.html
+          </button>
+          <button onclick="closeGithubModal()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-chrome-800 hover:bg-chrome-700 text-slate-300 text-xs font-medium transition">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ADD BOOKMARK MODAL ==================== -->
+  <div id="bookmark-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-chrome-900 border border-chrome-700 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+      <div class="p-4 border-b border-chrome-800 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i data-lucide="bookmark-plus" class="w-4 h-4 text-amber-400"></i> Add Quick Bookmark
+        </h3>
+        <button onclick="closeBookmarkModal()" class="text-slate-400 hover:text-white">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <form onsubmit="saveNewBookmark(event)" class="p-4 space-y-3 text-xs">
+        <div>
+          <label class="block text-slate-400 mb-1">Title</label>
+          <input id="bm-title" type="text" required placeholder="e.g. Wikipedia" class="w-full bg-chrome-950 border border-chrome-700 rounded-lg px-3 py-2 text-white focus:border-indigo-500 focus:outline-none" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">URL</label>
+          <input id="bm-url" type="text" required placeholder="https://en.wikipedia.org" class="w-full bg-chrome-950 border border-chrome-700 rounded-lg px-3 py-2 text-white font-mono focus:border-indigo-500 focus:outline-none" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeBookmarkModal()" class="px-3 py-2 rounded-lg bg-chrome-800 text-slate-300 hover:bg-chrome-700">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500">Save Bookmark</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script>
+    // =========================================================================
+    // 1. DEFAULT DATA & STATE MANAGEMENT
+    // =========================================================================
+    const STORAGE_KEYS = {
+      SCRIPTS: 'scriptbrowser_userscripts_v1',
+      BOOKMARKS: 'scriptbrowser_bookmarks_v1',
+      SETTINGS: 'scriptbrowser_settings_v1'
+    };
+
+    const DEFAULT_BOOKMARKS = [
+      { id: 'bm-1', title: 'Start & Sandbox', url: 'sandbox://home', icon: 'sparkles' },
+      { id: 'bm-2', title: 'Test Article (Sandbox)', url: 'sandbox://article', icon: 'file-text' },
+      { id: 'bm-3', title: 'Example.com', url: 'https://example.com', icon: 'globe' },
+      { id: 'bm-4', title: 'Wikipedia', url: 'https://en.m.wikipedia.org/wiki/Main_Page', icon: 'book-open' },
+      { id: 'bm-5', title: 'Hacker News', url: 'https://news.ycombinator.com', icon: 'flame' },
+      { id: 'bm-6', title: 'DuckDuckGo Lite', url: 'https://lite.duckduckgo.com/lite/', icon: 'search' }
+    ];
+
+    const DEFAULT_USERSCRIPTS = [
+      {
+        id: 'us-dark-reader',
+        name: 'Universal Dark Mode / Night Reader',
+        match: '*',
+        description: 'Injects smart CSS inversion so bright web pages become comfortable dark-mode pages.',
+        enabled: false,
+        code: `// ==UserScript==
+// @name         Universal Dark Mode / Night Reader
+// @match        *
+// @description  Applies a clean dark theme to bright websites
+// ==/UserScript==
+
+(function() {
+  if (document.getElementById('sb-dark-mode-style')) return;
+  const style = document.createElement('style');
+  style.id = 'sb-dark-mode-style';
+  style.textContent = \`
+    html {
+      filter: invert(0.9) hue-rotate(180deg) !important;
+      background: #111 !important;
+    }
+    img, video, picture, canvas, iframe {
+      filter: invert(1) hue-rotate(180deg) !important;
+    }
+  \`;
+  document.head.appendChild(style);
+  console.log('[ScriptBrowser] Universal Dark Mode activated!');
+})();`
+      },
+      {
+        id: 'us-word-counter',
+        name: 'Page Word Counter & Read Time HUD',
+        match: '*',
+        description: 'Injects a sleek floating badge in the bottom-right corner showing word count and estimated reading time.',
+        enabled: true,
+        code: `// ==UserScript==
+// @name         Page Word Counter & Read Time HUD
+// @match        *
+// @description  Displays live word count and estimated reading time
+// ==/UserScript==
+
+(function() {
+  const existing = document.getElementById('sb-word-counter-hud');
+  if (existing) existing.remove();
+
+  const text = (document.body.innerText || '').trim();
+  const words = text ? text.split(/\\s+/).length : 0;
+  const mins = Math.max(1, Math.ceil(words / 225));
+
+  const badge = document.createElement('div');
+  badge.id = 'sb-word-counter-hud';
+  badge.innerHTML = \`
+    <div style="
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      z-index: 999999;
+      background: rgba(16, 18, 26, 0.92);
+      color: #f8fafc;
+      border: 1px solid rgba(99, 102, 241, 0.5);
+      border-radius: 12px;
+      padding: 8px 14px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.35);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      backdrop-filter: blur(8px);
+      cursor: pointer;
+    " title="Click to dismiss">
+      <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#818cf8;"></span>
+      <span><strong>\${words.toLocaleString()}</strong> words • ~\${mins} min read</span>
+    </div>
+  \`;
+  badge.onclick = () => badge.remove();
+  document.body.appendChild(badge);
+})();`
+      },
+      {
+        id: 'us-link-inspector',
+        name: 'Highlight All Links & URL Inspector',
+        match: '*',
+        description: 'Outlines every hyperlink on the page and displays a tooltip showing its destination URL when hovered.',
+        enabled: false,
+        code: `// ==UserScript==
+// @name         Highlight All Links & URL Inspector
+// @match        *
+// @description  Highlights links and reveals target URLs on hover
+// ==/UserScript==
+
+(function() {
+  const links = document.querySelectorAll('a[href]');
+  links.forEach(a => {
+    a.style.outline = '1.5px dashed #f59e0b';
+    a.style.backgroundColor = 'rgba(245, 158, 11, 0.12)';
+    a.style.borderRadius = '3px';
+    if (!a.title) {
+      a.title = 'Target URL: ' + a.href;
+    }
+  });
+  console.log('[ScriptBrowser] Highlighted ' + links.length + ' links.');
+})();`
+      }
+    ];
+
+    // Global App State
+    let state = {
+      tabs: [],
+      activeTabId: null,
+      renderMode: 'proxy', // 'proxy' (fetches HTML & injects scripts) or 'iframe' (direct src)
+      scripts: [],
+      bookmarks: [],
+      editingScriptId: null,
+      drawerOpen: true
+    };
+
+    // =========================================================================
+    // 2. INITIALIZATION & PERSISTENCE
+    // =========================================================================
+    function initApp() {
+      try {
+        const savedScripts = localStorage.getItem(STORAGE_KEYS.SCRIPTS);
+        state.scripts = savedScripts ? JSON.parse(savedScripts) : [...DEFAULT_USERSCRIPTS];
+
+        const savedBookmarks = localStorage.getItem(STORAGE_KEYS.BOOKMARKS);
+        state.bookmarks = savedBookmarks ? JSON.parse(savedBookmarks) : [...DEFAULT_BOOKMARKS];
+
+        const savedSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+        if (savedSettings) {
+          const parsed = JSON.parse(savedSettings);
+          state.renderMode = parsed.renderMode || 'proxy';
+        }
+      } catch (err) {
+        console.error('Failed to load saved state:', err);
+        state.scripts = [...DEFAULT_USERSCRIPTS];
+        state.bookmarks = [...DEFAULT_BOOKMARKS];
+      }
+
+      // Responsive default: collapse drawer on small screens initially
+      if (window.innerWidth < 768) {
+        state.drawerOpen = false;
+        document.getElementById('script-drawer').classList.add('hidden');
+      }
+
+      updateRenderModeUI();
+      renderBookmarks();
+      renderScriptsList();
+
+      // Open initial Start Page tab
+      createNewTab('sandbox://home');
+      lucide.createIcons();
+    }
+
+    function saveScriptsToStorage() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SCRIPTS, JSON.stringify(state.scripts));
+      } catch (e) {
+        showToast('Could not save scripts to localStorage', 'error');
+      }
+    }
+
+    function saveBookmarksToStorage() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.BOOKMARKS, JSON.stringify(state.bookmarks));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    function saveSettingsToStorage() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify({ renderMode: state.renderMode }));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    // =========================================================================
+    // 3. TAB MANAGEMENT
+    // =========================================================================
+    function createNewTab(initialUrl = 'sandbox://home') {
+      const id = 'tab-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      const newTab = {
+        id,
+        title: 'New Tab',
+        url: initialUrl,
+        history: [initialUrl],
+        historyIndex: 0,
+        loading: false
+      };
+      state.tabs.push(newTab);
+      switchTab(id);
+    }
+
+    function closeTab(e, tabId) {
+      e.stopPropagation();
+      const idx = state.tabs.findIndex(t => t.id === tabId);
+      if (idx === -1) return;
+
+      state.tabs.splice(idx, 1);
+
+      if (state.tabs.length === 0) {
+        createNewTab('sandbox://home');
+        return;
+      }
+
+      if (state.activeTabId === tabId) {
+        const nextTab = state.tabs[Math.min(idx, state.tabs.length - 1)];
+        switchTab(nextTab.id);
+      } else {
+        renderTabs();
+      }
+    }
+
+    function switchTab(tabId) {
+      state.activeTabId = tabId;
+      const tab = getActiveTab();
+      if (!tab) return;
+
+      renderTabs();
+      updateNavButtons();
+      document.getElementById('omnibox-input').value = tab.url;
+      loadUrlIntoViewport(tab.url, false);
+    }
+
+    function getActiveTab() {
+      return state.tabs.find(t => t.id === state.activeTabId);
+    }
+
+    function renderTabs() {
+      const container = document.getElementById('tabs-container');
+      container.innerHTML = '';
+
+      state.tabs.forEach(tab => {
+        const isActive = tab.id === state.activeTabId;
+        const tabEl = document.createElement('div');
+        tabEl.onclick = () => switchTab(tab.id);
+        tabEl.className = `group flex items-center gap-2 px-3 py-1.5 rounded-t-xl text-xs font-medium cursor-pointer max-w-[200px] min-w-[120px] transition border-t border-x ${
+          isActive
+            ? 'bg-chrome-900 text-white border-chrome-700 shadow-sm'
+            : 'bg-chrome-950/60 text-slate-400 border-transparent hover:bg-chrome-900/50 hover:text-slate-200'
+        }`;
+
+        const iconName = tab.url.startsWith('sandbox://') ? 'sparkles' : 'globe';
+        tabEl.innerHTML = `
+          <i data-lucide="${tab.loading ? 'loader-2' : iconName}" class="w-3.5 h-3.5 shrink-0 ${tab.loading ? 'animate-spin text-indigo-400' : isActive ? 'text-indigo-400' : 'text-slate-500'}"></i>
+          <span class="truncate flex-1">${escapeHtml(tab.title || tab.url)}</span>
+          <button onclick="closeTab(event, '${tab.id}')" class="p-0.5 rounded hover:bg-chrome-700 text-slate-500 hover:text-white opacity-70 group-hover:opacity-100 transition">
+            <i data-lucide="x" class="w-3 h-3"></i>
+          </button>
+        `;
+        container.appendChild(tabEl);
+      });
+
+      lucide.createIcons();
+    }
+
+    // =========================================================================
+    // 4. NAVIGATION, OMNIBOX & RENDER ENGINE
+    // =========================================================================
+    function handleOmniboxSubmit(e) {
+      e.preventDefault();
+      const rawInput = document.getElementById('omnibox-input').value.trim();
+      if (!rawInput) return;
+      navigateTo(rawInput);
+    }
+
+    function normalizeUrl(input) {
+      if (input.startsWith('sandbox://')) return input;
+      if (/^https?:\/\//i.test(input)) return input;
+      // Check if input looks like a domain (e.g., example.com, sub.domain.org/path)
+      if (/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(\/.*)?$/.test(input) && !input.includes(' ')) {
+        return 'https://' + input;
+      }
+      // Otherwise treat as a DuckDuckGo Lite search query (works smoothly with Script Proxy!)
+      return 'https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(input);
+    }
+
+    function navigateTo(rawInput) {
+      const url = normalizeUrl(rawInput);
+      const tab = getActiveTab();
+      if (!tab) return;
+
+      // Push to tab history
+      if (tab.history[tab.historyIndex] !== url) {
+        tab.history = tab.history.slice(0, tab.historyIndex + 1);
+        tab.history.push(url);
+        tab.historyIndex = tab.history.length - 1;
+      }
+
+      tab.url = url;
+      document.getElementById('omnibox-input').value = url;
+      updateNavButtons();
+      loadUrlIntoViewport(url, true);
+    }
+
+    function goBack() {
+      const tab = getActiveTab();
+      if (!tab || tab.historyIndex <= 0) return;
+      tab.historyIndex--;
+      tab.url = tab.history[tab.historyIndex];
+      document.getElementById('omnibox-input').value = tab.url;
+      updateNavButtons();
+      loadUrlIntoViewport(tab.url, false);
+    }
+
+    function goForward() {
+      const tab = getActiveTab();
+      if (!tab || tab.historyIndex >= tab.history.length - 1) return;
+      tab.historyIndex++;
+      tab.url = tab.history[tab.historyIndex];
+      document.getElementById('omnibox-input').value = tab.url;
+      updateNavButtons();
+      loadUrlIntoViewport(tab.url, false);
+    }
+
+    function reloadTab() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      loadUrlIntoViewport(tab.url, true);
+    }
+
+    function goHome() {
+      navigateTo('sandbox://home');
+    }
+
+    function updateNavButtons() {
+      const tab = getActiveTab();
+      document.getElementById('btn-back').disabled = !tab || tab.historyIndex <= 0;
+      document.getElementById('btn-forward').disabled = !tab || tab.historyIndex >= tab.history.length - 1;
+    }
+
+    function setRenderMode(mode) {
+      state.renderMode = mode;
+      saveSettingsToStorage();
+      updateRenderModeUI();
+      const tab = getActiveTab();
+      if (tab && !tab.url.startsWith('sandbox://')) {
+        loadUrlIntoViewport(tab.url, true);
+      }
+    }
+
+    function updateRenderModeUI() {
+      const proxyBtn = document.getElementById('mode-proxy-btn');
+      const iframeBtn = document.getElementById('mode-iframe-btn');
+      if (state.renderMode === 'proxy') {
+        proxyBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white shadow';
+        iframeBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white';
+      } else {
+        iframeBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition bg-indigo-600 text-white shadow';
+        proxyBtn.className = 'flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition text-slate-400 hover:text-white';
+      }
+    }
+
+    // Core Viewport Loader + Userscript Injector
+    async function loadUrlIntoViewport(url) {
+      const tab = getActiveTab();
+      const internalView = document.getElementById('internal-view');
+      const iframe = document.getElementById('browser-frame');
+      const loadingBar = document.getElementById('loading-bar');
+
+      updateActiveScriptsBadge(url);
+
+      // 1. Handle Built-in Sandbox Pages
+      if (url.startsWith('sandbox://')) {
+        internalView.classList.remove('hidden');
+        iframe.classList.add('hidden');
+        tab.loading = false;
+
+        if (url === 'sandbox://article') {
+          tab.title = 'Sandbox Test Page';
+          renderSandboxArticle(internalView);
+          // Execute matching userscripts directly inside the sandbox container!
+          setTimeout(() => runScriptsOnSandbox(url), 50);
+        } else {
+          tab.title = 'Start & Sandbox';
+          renderSandboxHome(internalView);
+        }
+        renderTabs();
+        return;
+      }
+
+      // 2. External Web URLs
+      internalView.classList.add('hidden');
+      iframe.classList.remove('hidden');
+      tab.loading = true;
+      tab.title = extractHostname(url);
+      renderTabs();
+
+      loadingBar.style.width = '35%';
+
+      if (state.renderMode === 'iframe') {
+        // Direct Iframe Mode (No CORS proxy; subject to X-Frame-Options)
+        loadingBar.style.width = '80%';
+        iframe.removeAttribute('srcdoc');
+        iframe.src = url;
+        iframe.onload = () => {
+          tab.loading = false;
+          loadingBar.style.width = '100%';
+          setTimeout(() => { loadingBar.style.width = '0%'; }, 300);
+          renderTabs();
+          // Attempt direct injection if same-origin
+          tryInjectIntoDirectIframe(iframe, url);
+        };
+      } else {
+        // Script Proxy Mode: Fetch HTML via AllOrigins CORS Proxy and inject userscripts into srcdoc!
+        try {
+          loadingBar.style.width = '60%';
+          const proxyEndpoint = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
+          const response = await fetch(proxyEndpoint);
+          if (!response.ok) throw new Error('Proxy network response failed');
+
+          const data = await response.json();
+          if (!data || !data.contents) throw new Error('Empty page content returned');
+
+          loadingBar.style.width = '85%';
+
+          // Extract page title if present
+          const titleMatch = data.contents.match(/<title[^>]*>([^<]+)<\/title>/i);
+          if (titleMatch && titleMatch[1]) {
+            tab.title = titleMatch[1].trim();
+          }
+
+          // Build rewritten HTML with <base href="..."> and injected userscripts
+          const injectedHtml = buildInjectedHtmlDocument(data.contents, url);
+          iframe.removeAttribute('src');
+          iframe.srcdoc = injectedHtml;
+
+          tab.loading = false;
+          loadingBar.style.width = '100%';
+          setTimeout(() => { loadingBar.style.width = '0%'; }, 300);
+          renderTabs();
+        } catch (error) {
+          console.warn('Script Proxy fallback triggered:', error);
+          tab.loading = false;
+          loadingBar.style.width = '0%';
+          renderTabs();
+
+          // Render helpful fallback page inside srcdoc explaining what happened
+          iframe.removeAttribute('src');
+          iframe.srcdoc = buildProxyErrorHtml(url, error.message);
+        }
+      }
+    }
+
+    function buildInjectedHtmlDocument(rawHtml, targetUrl) {
+      const matchedScripts = getMatchingScripts(targetUrl);
+      const baseTag = `<base href="${escapeAttr(targetUrl)}" target="_self">`;
+
+      // Intercept link clicks inside srcdoc so clicking links navigates inside ScriptBrowser!
+      const navigationBridgeScript = `
+        <script>
+          document.addEventListener('click', function(e) {
+            const anchor = e.target.closest('a[href]');
+            if (anchor && anchor.href && !anchor.href.startsWith('javascript:')) {
+              e.preventDefault();
+              window.parent.postMessage({ type: 'SB_NAVIGATE', url: anchor.href }, '*');
+            }
+          }, true);
+          document.addEventListener('submit', function(e) {
+            const form = e.target;
+            if (form && form.action && (!form.method || form.method.toLowerCase() === 'get')) {
+              e.preventDefault();
+              const formData = new FormData(form);
+              const params = new URLSearchParams(formData).toString();
+              const sep = form.action.includes('?') ? '&' : '?';
+              window.parent.postMessage({ type: 'SB_NAVIGATE', url: form.action + (params ? sep + params : '') }, '*');
+            }
+          }, true);
+        <\/script>
+      `;
+
+      // Bundle all enabled userscripts matching this URL
+      const userScriptsBundle = matchedScripts.map(script => `
+        <script data-userscript-id="${escapeAttr(script.id)}">
+          try {
+            ${script.code}
+          } catch (err) {
+            console.error('[ScriptBrowser Error in "${script.name.replace(/"/g, '\\"')}"]', err);
+          }
+        <\/script>
+      `).join('\n');
+
+      let modified = rawHtml;
+      if (/<head[^>]*>/i.test(modified)) {
+        modified = modified.replace(/<head([^>]*)>/i, `<head$1>\n${baseTag}\n${navigationBridgeScript}`);
+      } else {
+        modified = `<head>${baseTag}${navigationBridgeScript}</head>` + modified;
+      }
+
+      if (/<\/body>/i.test(modified)) {
+        modified = modified.replace(/<\/body>/i, `${userScriptsBundle}\n</body>`);
+      } else {
+        modified += userScriptsBundle;
+      }
+
+      return modified;
+    }
+
+    function buildProxyErrorHtml(url, reason) {
+      return `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <style>
+            body {
+              font-family: system-ui, -apple-system, sans-serif;
+              background: #0f111a;
+              color: #e2e8f0;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              min-height: 100vh;
+              margin: 0;
+              padding: 24px;
+            }
+            .card {
+              max-width: 520px;
+              background: #161923;
+              border: 1px solid #2a2f42;
+              border-radius: 16px;
+              padding: 28px;
+              box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+            }
+            h2 { margin-top: 0; color: #f8fafc; font-size: 18px; }
+            p { color: #94a3b8; font-size: 13px; line-height: 1.6; }
+            code { background: #090a0f; padding: 2px 6px; border-radius: 4px; color: #fbbf24; }
+            .btn-row { display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+            button {
+              background: #4f46e5; color: white; border: none; padding: 10px 16px;
+              border-radius: 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+            }
+            button.secondary { background: #2a2f42; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h2>Unable to Proxy Page</h2>
+            <p>Could not fetch <code>${escapeHtml(url)}</code> via the public CORS proxy (${escapeHtml(reason)}). Some sites block automated proxy requests or require direct browser rendering.</p>
+            <div class="btn-row">
+              <button onclick="window.parent.postMessage({type:'SB_SWITCH_DIRECT', url:'${escapeAttr(url)}'}, '*')">Try Direct Frame Mode</button>
+              <button class="secondary" onclick="window.parent.postMessage({type:'SB_NAVIGATE', url:'sandbox://article'}, '*')">Open Local Script Sandbox</button>
+            </div>
+          </div>
+        </body>
+        </html>
+      `;
+    }
+
+    // Listen for navigation messages from inside the iframe
+    window.addEventListener('message', (event) => {
+      if (!event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'SB_NAVIGATE' && event.data.url) {
+        navigateTo(event.data.url);
+      } else if (event.data.type === 'SB_SWITCH_DIRECT' && event.data.url) {
+        setRenderMode('iframe');
+        navigateTo(event.data.url);
+      }
+    });
+
+    function tryInjectIntoDirectIframe(iframe, url) {
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow.document;
+        if (!doc) return;
+        const matched = getMatchingScripts(url);
+        matched.forEach(s => {
+          const scriptEl = doc.createElement('script');
+          scriptEl.textContent = s.code;
+          doc.body.appendChild(scriptEl);
+        });
+      } catch (e) {
+        // Expected cross-origin restriction when in Direct Frame mode
+      }
+    }
+
+    // =========================================================================
+    // 5. BUILT-IN SANDBOX PAGES (ZERO-LATENCY TESTING)
+    // =========================================================================
+    function renderSandboxHome(container) {
+      const enabledCount = state.scripts.filter(s => s.enabled).length;
+      container.innerHTML = `
+        <div class="max-w-4xl mx-auto py-6 space-y-8">
+          <!-- Hero Header -->
+          <div class="bg-gradient-to-br from-indigo-950/80 via-chrome-900 to-chrome-900 border border-indigo-500/30 rounded-2xl p-6 sm:p-8 shadow-xl">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold mb-4">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Built-in Userscript Browser • No Extension Required
+            </div>
+            <h1 class="text-2xl sm:text-3xl font-bold text-white tracking-tight mb-2">Welcome to ScriptBrowser</h1>
+            <p class="text-sm text-slate-300 max-w-2xl leading-relaxed">
+              Browse the web with custom JavaScript userscripts baked straight into the browser engine. You currently have <strong class="text-indigo-400">${enabledCount} active userscript(s)</strong> ready to execute automatically on matching URLs.
+            </p>
+
+            <!-- Quick Search Box on Start Page -->
+            <form onsubmit="event.preventDefault(); navigateTo(document.getElementById('home-search').value)" class="mt-6 flex flex-col sm:flex-row gap-2 max-w-xl">
+              <input id="home-search" type="text" placeholder="Search DuckDuckGo or type any URL (e.g. wikipedia.org)..." class="flex-1 bg-chrome-950 border border-chrome-700 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none" />
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition">
+                Browse
+              </button>
+            </form>
+          </div>
+
+          <!-- Quick Launch Cards -->
+          <div>
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">Launch & Test Userscripts</h2>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div onclick="navigateTo('sandbox://article')" class="group cursor-pointer bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 hover:border-indigo-500/50 rounded-2xl p-5 transition">
+                <div class="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center mb-3">
+                  <i data-lucide="file-text" class="w-5 h-5"></i>
+                </div>
+                <h3 class="font-bold text-white text-sm group-hover:text-indigo-300 transition">Local Sandbox Article</h3>
+                <p class="text-xs text-slate-400 mt-1 leading-relaxed">Instant local page with rich text & links to test Dark Mode, Word Counter, and Link Inspector with zero network delay.</p>
+              </div>
+
+              <div onclick="navigateTo('https://en.m.wikipedia.org/wiki/JavaScript')" class="group cursor-pointer bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 hover:border-indigo-500/50 rounded-2xl p-5 transition">
+                <div class="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center mb-3">
+                  <i data-lucide="book-open" class="w-5 h-5"></i>
+                </div>
+                <h3 class="font-bold text-white text-sm group-hover:text-indigo-300 transition">Wikipedia (via Script Proxy)</h3>
+                <p class="text-xs text-slate-400 mt-1 leading-relaxed">Loads live Wikipedia articles through the built-in CORS proxy and injects your active userscripts automatically.</p>
+              </div>
+
+              <div onclick="navigateTo('https://news.ycombinator.com')" class="group cursor-pointer bg-chrome-900 hover:bg-chrome-850 border border-chrome-800 hover:border-indigo-500/50 rounded-2xl p-5 transition">
+                <div class="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center mb-3">
+                  <i data-lucide="flame" class="w-5 h-5"></i>
+                </div>
+                <h3 class="font-bold text-white text-sm group-hover:text-indigo-300 transition">Hacker News (via Script Proxy)</h3>
+                <p class="text-xs text-slate-400 mt-1 leading-relaxed">Great for testing the Link Inspector or writing custom scripts that filter or highlight tech stories.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    function renderSandboxArticle(container) {
+      container.innerHTML = `
+        <div id="sandbox-article-root" class="max-w-3xl mx-auto bg-white text-slate-900 rounded-2xl p-6 sm:p-10 shadow-2xl">
+          <div class="flex items-center justify-between border-b border-slate-200 pb-4 mb-6">
+            <span class="text-xs font-bold uppercase tracking-wider text-indigo-600">Local Sandbox Environment</span>
+            <button onclick="navigateTo('sandbox://home')" class="text-xs text-slate-500 hover:text-slate-900 underline">← Back to Start Page</button>
+          </div>
+          <article class="space-y-4 leading-relaxed text-sm sm:text-base">
+            <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-950">How Userscripts Transform Web Browsing</h1>
+            <p class="text-slate-600">
+              Userscripts are lightweight JavaScript snippets that execute automatically after a webpage loads, letting you customize layouts, automate repetitive clicks, inject reading tools, or restyle any site to fit your workflow.
+            </p>
+            <p>
+              Try toggling the pre-installed scripts in the <strong>Userscript Engine</strong> panel on the right and clicking <strong>Run Active</strong>:
+            </p>
+            <ul class="list-disc pl-6 space-y-2 text-slate-700">
+              <li><strong>Universal Dark Mode:</strong> Instantly converts this bright white article card into a high-contrast dark theme.</li>
+              <li><strong>Page Word Counter HUD:</strong> Calculates the exact word count and estimated reading time of this article.</li>
+              <li><strong>Highlight All Links:</strong> Outlines every external link below and reveals its target URL on hover.</li>
+            </ul>
+            <div class="pt-4 border-t border-slate-200 flex flex-wrap gap-3 text-sm">
+              <a href="https://example.com" class="text-indigo-600 font-medium underline">Example.com</a>
+              <a href="https://developer.mozilla.org" class="text-indigo-600 font-medium underline">MDN Web Docs</a>
+              <a href="https://github.com" class="text-indigo-600 font-medium underline">GitHub</a>
+            </div>
+          </article>
+        </div>
+      `;
+      lucide.createIcons();
+    }
+
+    function runScriptsOnSandbox(url) {
+      const matched = getMatchingScripts(url);
+      matched.forEach(script => {
+        try {
+          const fn = new Function(script.code);
+          fn();
+        } catch (err) {
+          showToast(`Script error (${script.name}): ${err.message}`, 'error');
+        }
+      });
+    }
+
+    // =========================================================================
+    // 6. USERSCRIPT ENGINE (MATCHING, EXECUTION, CRUD, IMPORT/EXPORT)
+    // =========================================================================
+    function getMatchingScripts(url) {
+      return state.scripts.filter(script => {
+        if (!script.enabled) return false;
+        return doesUrlMatchPattern(url, script.match || '*');
+      });
+    }
+
+    function doesUrlMatchPattern(url, pattern) {
+      const cleanPattern = pattern.trim();
+      if (!cleanPattern || cleanPattern === '*' || cleanPattern === '*://*/*') return true;
+      // Convert simple wildcard pattern to RegExp
+      try {
+        const escaped = cleanPattern
+          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '.*');
+        const regex = new RegExp(escaped, 'i');
+        return regex.test(url);
+      } catch (e) {
+        return url.toLowerCase().includes(cleanPattern.toLowerCase());
+      }
+    }
+
+    function updateActiveScriptsBadge(url) {
+      const count = getMatchingScripts(url).length;
+      const badge = document.getElementById('active-script-badge');
+      badge.textContent = count;
+    }
+
+    function toggleScriptDrawer() {
+      state.drawerOpen = !state.drawerOpen;
+      const drawer = document.getElementById('script-drawer');
+      if (state.drawerOpen) {
+        drawer.classList.remove('hidden');
+      } else {
+        drawer.classList.add('hidden');
+      }
+    }
+
+    function renderScriptsList() {
+      const container = document.getElementById('scripts-list-container');
+      container.innerHTML = '';
+
+      if (state.scripts.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-10 px-4 text-slate-500 text-xs">
+            <p>No userscripts installed yet. Click <strong>New Userscript</strong> above to write one!</p>
+          </div>
+        `;
+        return;
+      }
+
+      state.scripts.forEach(script => {
+        const card = document.createElement('div');
+        card.className = `p-3 rounded-xl border transition ${
+          script.enabled
+            ? 'bg-chrome-850/90 border-indigo-500/40'
+            : 'bg-chrome-950/50 border-chrome-800 opacity-75'
+        }`;
+
+        card.innerHTML = `
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <h3 class="text-xs font-bold text-white truncate">${escapeHtml(script.name)}</h3>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-0.5 line-clamp-2">${escapeHtml(script.description || 'Custom userscript')}</p>
+              <div class="mt-2 flex items-center gap-2">
+                <span class="px-1.5 py-0.5 rounded bg-chrome-950 border border-chrome-800 font-mono text-[10px] text-amber-300">
+                  @match ${escapeHtml(script.match || '*')}
+                </span>
+              </div>
+            </div>
+
+            <!-- Enable/Disable Switch -->
+            <button
+              onclick="toggleScriptEnabled('${script.id}')"
+              title="${script.enabled ? 'Disable script' : 'Enable script'}"
+              class="w-9 h-5 rounded-full transition relative shrink-0 ${script.enabled ? 'bg-indigo-600' : 'bg-chrome-700'}"
+            >
+              <span class="block w-3.5 h-3.5 rounded-full bg-white transition-transform transform ${script.enabled ? 'translate-x-4.5 ml-0.5' : 'translate-x-1'}"></span>
+            </button>
+          </div>
+
+          <div class="mt-3 pt-2 border-t border-chrome-800/80 flex items-center justify-end gap-1.5 text-[11px]">
+            <button onclick="executeSingleScriptNow('${script.id}')" class="px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 flex items-center gap-1 transition">
+              <i data-lucide="play" class="w-3 h-3"></i> Run
+            </button>
+            <button onclick="openScriptEditor('${script.id}')" class="px-2 py-1 rounded-lg bg-chrome-800 hover:bg-chrome-700 text-slate-200 flex items-center gap-1 transition">
+              <i data-lucide="edit-3" class="w-3 h-3"></i> Edit
+            </button>
+            <button onclick="deleteScript('${script.id}')" class="px-2 py-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition" title="Delete script">
+              <i data-lucide="trash-2" class="w-3 h-3"></i>
+            </button>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+
+      const tab = getActiveTab();
+      if (tab) updateActiveScriptsBadge(tab.url);
+      lucide.createIcons();
+    }
+
+    function toggleScriptEnabled(scriptId) {
+      const script = state.scripts.find(s => s.id === scriptId);
+      if (!script) return;
+      script.enabled = !script.enabled;
+      saveScriptsToStorage();
+      renderScriptsList();
+      showToast(`${script.name} ${script.enabled ? 'enabled' : 'disabled'}`);
+    }
+
+    function deleteScript(scriptId) {
+      state.scripts = state.scripts.filter(s => s.id !== scriptId);
+      saveScriptsToStorage();
+      renderScriptsList();
+      showToast('Userscript deleted');
+    }
+
+    function createNewScript() {
+      state.editingScriptId = null;
+      document.getElementById('editor-name').value = 'Custom Helper Script';
+      document.getElementById('editor-match').value = '*';
+      document.getElementById('editor-desc').value = 'Injects custom behavior into matching webpages';
+      document.getElementById('editor-code').value = `// ==UserScript==
+// @name         Custom Helper Script
+// @match        *
+// @description  Injects custom behavior into matching webpages
+// ==/UserScript==
+
+(function() {
+  console.log('Hello from ScriptBrowser!');
+  // Example: Add a subtle top border indicator
+  document.body.style.borderTop = '4px solid #6366f1';
+})();`;
+
+      document.getElementById('script-list-view').classList.add('hidden');
+      document.getElementById('script-editor-view').classList.remove('hidden');
+      syncEditorLineNumbers();
+    }
+
+    function openScriptEditor(scriptId) {
+      const script = state.scripts.find(s => s.id === scriptId);
+      if (!script) return;
+
+      state.editingScriptId = script.id;
+      document.getElementById('editor-name').value = script.name;
+      document.getElementById('editor-match').value = script.match || '*';
+      document.getElementById('editor-desc').value = script.description || '';
+      document.getElementById('editor-code').value = script.code;
+
+      document.getElementById('script-list-view').classList.add('hidden');
+      document.getElementById('script-editor-view').classList.remove('hidden');
+      syncEditorLineNumbers();
+    }
+
+    function closeScriptEditor() {
+      document.getElementById('script-editor-view').classList.add('hidden');
+      document.getElementById('script-list-view').classList.remove('hidden');
+    }
+
+    function parseMetadataHeaders(code, fallbackName, fallbackMatch, fallbackDesc) {
+      const nameMatch = code.match(/@name\s+(.+)/i);
+      const matchMatch = code.match(/@match\s+(.+)/i);
+      const descMatch = code.match(/@description\s+(.+)/i);
+      return {
+        name: (nameMatch && nameMatch[1].trim()) || fallbackName || 'Untitled Script',
+        match: (matchMatch && matchMatch[1].trim()) || fallbackMatch || '*',
+        description: (descMatch && descMatch[1].trim()) || fallbackDesc || ''
+      };
+    }
+
+    function saveCurrentScript() {
+      const rawName = document.getElementById('editor-name').value.trim();
+      const rawMatch = document.getElementById('editor-match').value.trim();
+      const rawDesc = document.getElementById('editor-desc').value.trim();
+      const code = document.getElementById('editor-code').value;
+
+      // Sync Tampermonkey header tags if present in code
+      const meta = parseMetadataHeaders(code, rawName, rawMatch, rawDesc);
+      const finalName = rawName || meta.name;
+      const finalMatch = rawMatch || meta.match;
+      const finalDesc = rawDesc || meta.description;
+
+      if (state.editingScriptId) {
+        const existing = state.scripts.find(s => s.id === state.editingScriptId);
+        if (existing) {
+          existing.name = finalName;
+          existing.match = finalMatch;
+          existing.description = finalDesc;
+          existing.code = code;
+        }
+      } else {
+        state.scripts.unshift({
+          id: 'us-' + Date.now(),
+          name: finalName,
+          match: finalMatch,
+          description: finalDesc,
+          enabled: true,
+          code
+        });
+      }
+
+      saveScriptsToStorage();
+      renderScriptsList();
+      closeScriptEditor();
+      showToast(`Saved "${finalName}"`);
+    }
+
+    function executeCodeOnActiveViewport(code, label = 'Script') {
+      const tab = getActiveTab();
+      if (!tab) return;
+
+      if (tab.url.startsWith('sandbox://')) {
+        try {
+          const fn = new Function(code);
+          fn();
+          showToast(`Executed "${label}" on Sandbox`);
+        } catch (err) {
+          showToast(`Error: ${err.message}`, 'error');
+        }
+        return;
+      }
+
+      const iframe = document.getElementById('browser-frame');
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow.document;
+        if (!doc || !doc.body) throw new Error('Cross-origin iframe blocks direct DOM access. Switch to Script Proxy mode!');
+        const scriptEl = doc.createElement('script');
+        scriptEl.textContent = `try { ${code} } catch(e) { console.error(e); }`;
+        doc.body.appendChild(scriptEl);
+        showToast(`Executed "${label}" on active page`);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function executeSingleScriptNow(scriptId) {
+      const script = state.scripts.find(s => s.id === scriptId);
+      if (!script) return;
+      executeCodeOnActiveViewport(script.code, script.name);
+    }
+
+    function runEditorScriptNow() {
+      const code = document.getElementById('editor-code').value;
+      const name = document.getElementById('editor-name').value || 'Editor Script';
+      executeCodeOnActiveViewport(code, name);
+    }
+
+    function runAllMatchedScriptsNow() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      const matched = getMatchingScripts(tab.url);
+      if (matched.length === 0) {
+        showToast('No enabled scripts match the current URL', 'error');
+        return;
+      }
+      matched.forEach(s => executeCodeOnActiveViewport(s.code, s.name));
+    }
+
+    function syncEditorLineNumbers() {
+      const textarea = document.getElementById('editor-code');
+      const lineNums = document.getElementById('editor-line-numbers');
+      const lines = textarea.value.split('\n').length;
+      lineNums.innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join('<br>');
+    }
+
+    function syncEditorScroll() {
+      const textarea = document.getElementById('editor-code');
+      const lineNums = document.getElementById('editor-line-numbers');
+      lineNums.scrollTop = textarea.scrollTop;
+    }
+
+    function exportScripts() {
+      const blob = new Blob([JSON.stringify(state.scripts, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'scriptbrowser-userscripts.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported userscripts JSON');
+    }
+
+    function importScripts(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const imported = JSON.parse(e.target.result);
+          if (!Array.isArray(imported)) throw new Error('Invalid JSON format');
+          state.scripts = [...imported, ...state.scripts];
+          saveScriptsToStorage();
+          renderScriptsList();
+          showToast(`Imported ${imported.length} userscript(s)`);
+        } catch (err) {
+          showToast('Failed to import JSON: ' + err.message, 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    // =========================================================================
+    // 7. BOOKMARKS & GITHUB HOSTING MODAL
+    // =========================================================================
+    function renderBookmarks() {
+      const list = document.getElementById('bookmarks-list');
+      list.innerHTML = '';
+
+      state.bookmarks.forEach(bm => {
+        const btn = document.createElement('button');
+        btn.onclick = () => navigateTo(bm.url);
+        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-chrome-800 text-slate-300 hover:text-white transition shrink-0';
+        btn.innerHTML = `
+          <i data-lucide="${bm.icon || 'bookmark'}" class="w-3 h-3 text-indigo-400"></i>
+          <span>${escapeHtml(bm.title)}</span>
+        `;
+        list.appendChild(btn);
+      });
+      lucide.createIcons();
+    }
+
+    function bookmarkCurrentPage() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      document.getElementById('bm-title').value = tab.title || extractHostname(tab.url);
+      document.getElementById('bm-url').value = tab.url;
+      document.getElementById('bookmark-modal').classList.remove('hidden');
+    }
+
+    function openAddBookmarkModal() {
+      document.getElementById('bm-title').value = '';
+      document.getElementById('bm-url').value = 'https://';
+      document.getElementById('bookmark-modal').classList.remove('hidden');
+    }
+
+    function closeBookmarkModal() {
+      document.getElementById('bookmark-modal').classList.add('hidden');
+    }
+
+    function saveNewBookmark(e) {
+      e.preventDefault();
+      const title = document.getElementById('bm-title').value.trim();
+      const url = normalizeUrl(document.getElementById('bm-url').value.trim());
+      if (!title || !url) return;
+
+      state.bookmarks.push({
+        id: 'bm-' + Date.now(),
+        title,
+        url,
+        icon: 'globe'
+      });
+      saveBookmarksToStorage();
+      renderBookmarks();
+      closeBookmarkModal();
+      showToast(`Bookmarked "${title}"`);
+    }
+
+    function openGithubModal() {
+      document.getElementById('github-modal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeGithubModal() {
+      document.getElementById('github-modal').classList.add('hidden');
+    }
+
+    function downloadSingleHtmlFile() {
+      const fullHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded index.html — Ready for GitHub Pages!');
+    }
+
+    // =========================================================================
+    // 8. UTILITIES & TOAST NOTIFICATIONS
+    // =========================================================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const isErr = type === 'error';
+      toast.className = `px-3.5 py-2.5 rounded-xl text-xs font-medium shadow-xl border flex items-center gap-2 transition-all duration-300 ${
+        isErr
+          ? 'bg-rose-950/95 border-rose-500/40 text-rose-200'
+          : 'bg-chrome-900/95 border-indigo-500/40 text-slate-100'
+      }`;
+      toast.innerHTML = `
+        <span class="w-2 h-2 rounded-full ${isErr ? 'bg-rose-400' : 'bg-indigo-400'}"></span>
+        <span>${escapeHtml(message)}</span>
+      `;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 3200);
+    }
+
+    function extractHostname(url) {
+      try {
+        return new URL(url).hostname;
+      } catch (e) {
+        return url;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function escapeAttr(str) {
+      return String(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    // Boot application on load
+    window.addEventListener('DOMContentLoaded', initApp);
+  </script>
+</body>
+</html>
